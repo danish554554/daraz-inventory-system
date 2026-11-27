@@ -741,24 +741,48 @@ router.post('/restock', async (req, res, next) => {
     });
 
     if (unitCost > 0) {
-      if (refreshed.stock_doc_id) {
-        const invItem = await CentralInventory.findById(refreshed.stock_doc_id);
-        if (invItem) {
-          invItem.cost_price = unitCost;
-          invItem.purchase_price = unitCost;
-          if (invItem.selling_price > 0) {
-            invItem.profit_margin = Number((((invItem.selling_price - unitCost) / invItem.selling_price) * 100).toFixed(2));
+      let linkedItemIds = [];
+      let linkedSkus = [];
+
+      if (refreshed.kind === 'merge' && Array.isArray(refreshed.linked_items)) {
+        for (const item of refreshed.linked_items) {
+          if (item._id) linkedItemIds.push(item._id);
+          if (item.seller_sku) linkedSkus.push(item.seller_sku);
+        }
+      } else if (refreshed.stock_doc_id) {
+        linkedItemIds.push(refreshed.stock_doc_id);
+        if (refreshed.seller_sku) linkedSkus.push(refreshed.seller_sku);
+
+        const group = await InventoryMergeGroup.findOne({ inventory_ids: refreshed.stock_doc_id }).populate('inventory_ids');
+        if (group && Array.isArray(group.inventory_ids)) {
+          for (const mItem of group.inventory_ids) {
+            if (mItem._id) linkedItemIds.push(mItem._id);
+            if (mItem.seller_sku) linkedSkus.push(mItem.seller_sku);
           }
-          await invItem.save();
         }
       }
 
-      if (refreshed.seller_sku) {
+      linkedItemIds = Array.from(new Set(linkedItemIds.map(String)));
+      linkedSkus = Array.from(new Set(linkedSkus.map((s) => String(s).trim()).filter(Boolean)));
+
+      if (linkedItemIds.length > 0) {
+        const invItems = await CentralInventory.find({ _id: { $in: linkedItemIds } });
+        for (const inv of invItems) {
+          inv.purchase_price = unitCost;
+          inv.cost_price = unitCost;
+          if (inv.selling_price > 0) {
+            inv.profit_margin = Number((((inv.selling_price - unitCost) / inv.selling_price) * 100).toFixed(2));
+          }
+          await inv.save();
+        }
+      }
+
+      for (const sSku of linkedSkus) {
         await CentralInventory.updateMany(
-          { seller_sku: { $regex: new RegExp(`^${refreshed.seller_sku.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } },
+          { seller_sku: { $regex: new RegExp(`^${sSku.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } },
           { $set: { purchase_price: unitCost, cost_price: unitCost } }
         );
-        await syncFinanceCostForSku(refreshed.seller_sku, unitCost, refreshed.product_name);
+        await syncFinanceCostForSku(sSku, unitCost, refreshed.product_name);
       }
     }
 
@@ -791,18 +815,48 @@ router.post('/restock/bulk', async (req, res, next) => {
         await StockReceipt.create({ inventory_id: refreshed.stock_doc_id, store_id: refreshed.store_id, seller_sku: refreshed.seller_sku, product_name: refreshed.product_name, quantity: qty, unit_cost: unitCost, supplier_name: supplierName, invoice_number: invoiceNumber, note, receipt_type: 'purchase', created_by: req.body.created_by || 'admin' });
         await InventoryTransaction.create({ store_id: refreshed.store_id, inventory_id: refreshed.stock_doc_id, seller_sku: refreshed.seller_sku, master_sku: refreshed.master_sku, product_name: refreshed.product_name, transaction_type: 'manual_add', quantity: qty, stock_before: result.stock_before, stock_after: result.stock_after, note: note || 'Bulk restock' });
         if (unitCost > 0) {
-          if (refreshed.stock_doc_id) {
-            await CentralInventory.findByIdAndUpdate(
-              refreshed.stock_doc_id,
-              { $set: { cost_price: unitCost, purchase_price: unitCost } }
-            );
+          let linkedItemIds = [];
+          let linkedSkus = [];
+
+          if (refreshed.kind === 'merge' && Array.isArray(refreshed.linked_items)) {
+            for (const item of refreshed.linked_items) {
+              if (item._id) linkedItemIds.push(item._id);
+              if (item.seller_sku) linkedSkus.push(item.seller_sku);
+            }
+          } else if (refreshed.stock_doc_id) {
+            linkedItemIds.push(refreshed.stock_doc_id);
+            if (refreshed.seller_sku) linkedSkus.push(refreshed.seller_sku);
+
+            const group = await InventoryMergeGroup.findOne({ inventory_ids: refreshed.stock_doc_id }).populate('inventory_ids');
+            if (group && Array.isArray(group.inventory_ids)) {
+              for (const mItem of group.inventory_ids) {
+                if (mItem._id) linkedItemIds.push(mItem._id);
+                if (mItem.seller_sku) linkedSkus.push(mItem.seller_sku);
+              }
+            }
           }
-          if (refreshed.seller_sku) {
+
+          linkedItemIds = Array.from(new Set(linkedItemIds.map(String)));
+          linkedSkus = Array.from(new Set(linkedSkus.map((s) => String(s).trim()).filter(Boolean)));
+
+          if (linkedItemIds.length > 0) {
+            const invItems = await CentralInventory.find({ _id: { $in: linkedItemIds } });
+            for (const inv of invItems) {
+              inv.purchase_price = unitCost;
+              inv.cost_price = unitCost;
+              if (inv.selling_price > 0) {
+                inv.profit_margin = Number((((inv.selling_price - unitCost) / inv.selling_price) * 100).toFixed(2));
+              }
+              await inv.save();
+            }
+          }
+
+          for (const sSku of linkedSkus) {
             await CentralInventory.updateMany(
-              { seller_sku: { $regex: new RegExp(`^${refreshed.seller_sku.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } },
+              { seller_sku: { $regex: new RegExp(`^${sSku.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } },
               { $set: { purchase_price: unitCost, cost_price: unitCost } }
             );
-            await syncFinanceCostForSku(refreshed.seller_sku, unitCost, refreshed.product_name);
+            await syncFinanceCostForSku(sSku, unitCost, refreshed.product_name);
           }
         }
         results.push({ line: index + 1, store_code: storeCode, seller_sku: refreshed.seller_sku, master_sku: refreshed.master_sku, product_name: refreshed.product_name, quantity: qty, stock_after: result.stock_after, merged: refreshed.kind === 'merge' });

@@ -748,8 +748,17 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
     });
     const matchesOrder = corr.orders && orderNum && corr.orders.some((o) => String(orderNum).trim().startsWith(o) || o.startsWith(String(orderNum).trim()));
     if (matchesSku || matchesOrder) {
+      let activeCost = Number(corr.cost);
+      if (preloadedCache?.inventoryList) {
+        const invMatch = preloadedCache.inventoryList.find((inv) =>
+          matchesSkuCandidate(inv.seller_sku) && (inv.cost_price >= 10 || inv.purchase_price >= 10)
+        );
+        if (invMatch) {
+          activeCost = Number(invMatch.cost_price >= 10 ? invMatch.cost_price : invMatch.purchase_price);
+        }
+      }
       return {
-        cost_price: Number(corr.cost),
+        cost_price: activeCost,
         matched_product_id: null,
         matched_product_name: corr.name,
         matched_by: `confirmed_correction:${corr.skus[0]}`,
@@ -1762,16 +1771,29 @@ async function autoHealFinanceEntries(force = false) {
         }
       }
 
+      // Find if there is a newer valid StockReceipt with unit_cost >= 10 for this SKU (user restocked with updated price)
+      let activeCost = correction.cost;
+      try {
+        const StockReceipt = require("../models/StockReceipt");
+        const latestReceipt = await StockReceipt.findOne({
+          $or: skuRegexList.map((rgx) => ({ seller_sku: rgx })),
+          unit_cost: { $gte: 10 }
+        }).sort({ createdAt: -1 }).lean();
+        if (latestReceipt && latestReceipt.unit_cost >= 10) {
+          activeCost = latestReceipt.unit_cost;
+        }
+      } catch (_) {}
+
       // 1. Update CentralInventory strictly by SKU
       await CentralInventory.updateMany(
         { $or: skuRegexList.map((rgx) => ({ seller_sku: rgx })) },
-        { $set: { purchase_price: correction.cost, cost_price: correction.cost } }
+        { $set: { purchase_price: activeCost, cost_price: activeCost } }
       );
 
       // 2. Update Product catalog strictly by SKU
       await Product.updateMany(
         { $or: skuRegexList.map((rgx) => ({ sku: rgx })) },
-        { $set: { purchase_price: correction.cost } }
+        { $set: { purchase_price: activeCost } }
       );
 
       // 3. Purge corrupted unit_cost (< 50) from StockReceipt strictly by SKU
@@ -1782,7 +1804,7 @@ async function autoHealFinanceEntries(force = false) {
             $or: skuRegexList.map((rgx) => ({ seller_sku: rgx })),
             unit_cost: { $lt: 50 }
           },
-          { $set: { unit_cost: correction.cost } }
+          { $set: { unit_cost: activeCost } }
         );
       } catch (_) {}
 
@@ -1796,12 +1818,12 @@ async function autoHealFinanceEntries(force = false) {
         if (entry.is_penalty || entry.is_penalty_refund) continue;
         const isReturn = /return|cancel/i.test(entry.order_status || "");
         const qty = entry.quantity > 0 ? entry.quantity : 1;
-        const totalCost = isReturn ? 0 : Number((correction.cost * qty).toFixed(2));
+        const totalCost = isReturn ? 0 : Number((activeCost * qty).toFixed(2));
         const netProfit = isReturn
           ? Number((entry.net_settlement || 0).toFixed(2))
           : Number(((entry.net_settlement || 0) - totalCost).toFixed(2));
 
-        entry.cost_price = correction.cost;
+        entry.cost_price = activeCost;
         entry.total_cost = totalCost;
         entry.net_profit = netProfit;
         entry.profit_ready = true;
@@ -1959,7 +1981,16 @@ async function autoMatchUncostedFinanceEntries(limit = 1000, forceAll = false) {
         const matchesSku = candidates.some((c) => corrSkusNorm.includes(normAlnum(c)));
         const matchesOrder = corr.orders && entry.order_number && corr.orders.some((o) => String(entry.order_number).trim().startsWith(o) || o.startsWith(String(entry.order_number).trim()));
         if (matchesSku || matchesOrder) {
-          matchedCost = corr.cost;
+          let activeCost = corr.cost;
+          const invMatch = invItems.find((inv) => {
+            const invNorm = normAlnum(inv.seller_sku);
+            return candidates.some((c) => normAlnum(c) === invNorm || inv.seller_sku?.toLowerCase() === c.toLowerCase()) &&
+                   (inv.cost_price >= 10 || inv.purchase_price >= 10);
+          });
+          if (invMatch) {
+            activeCost = invMatch.cost_price >= 10 ? invMatch.cost_price : invMatch.purchase_price;
+          }
+          matchedCost = activeCost;
           matchedName = corr.name;
           break;
         }
