@@ -656,6 +656,12 @@ const CONFIRMED_PRODUCT_CORRECTIONS = [
     name: "Rechargeable Body Hair Remover"
   },
   {
+    skus: ["946212677-1792844951260-0", "946212677-1792844951260"],
+    orders: ["252616789932296", "2526167899322"],
+    cost: 1200,
+    name: "Rechargeable Body Hair Remover"
+  },
+  {
     skus: ["658095011-1792921423093-0", "658095011-1792921423093"],
     orders: ["250752229780604", "25075229780604"],
     cost: 1200,
@@ -666,11 +672,25 @@ const CONFIRMED_PRODUCT_CORRECTIONS = [
       "1953371685-1777089894778-0",
       "1953371685-1777089894778",
       "831743681-1752226539158-2",
-      "831743681-1752226539158"
+      "831743681-1752226539158",
+      "889369117-1752987156593-0",
+      "889369117-1752987156593"
     ],
-    orders: ["251776120072486", "250836068328754", "252103981308557"],
+    orders: [
+      "251776120072486",
+      "250836068328754",
+      "252103981308557",
+      "251515269195067",
+      "252823947028382"
+    ],
     cost: 720,
     name: "Electric Nose Hair Trimmer for Men"
+  },
+  {
+    skus: ["1974631033-1790092422509-0", "1974631033-1790092422509", "1974631033-1790092422"],
+    orders: ["25291197970"],
+    cost: 1050,
+    name: "Mosquito Killer Racket USB"
   },
   {
     skus: ["1979881923-1791539853166-0", "1979881923-1791539853166"],
@@ -726,7 +746,7 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
       const cNorm = normAlnum(c);
       return corrSkusNorm.includes(cNorm);
     });
-    const matchesOrder = corr.orders && orderNum && corr.orders.includes(String(orderNum).trim());
+    const matchesOrder = corr.orders && orderNum && corr.orders.some((o) => String(orderNum).trim().startsWith(o) || o.startsWith(String(orderNum).trim()));
     if (matchesSku || matchesOrder) {
       return {
         cost_price: Number(corr.cost),
@@ -751,7 +771,7 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
 
   // If cache is provided, use high-speed in-memory lookup
   if (preloadedCache) {
-    const { inventoryList, productList, skuMapList, productMap } = preloadedCache;
+    const { inventoryList, productList, skuMapList, productMap, mergeGroupList } = preloadedCache;
 
     // 1a. Check CentralInventory (Stock Section - Primary Source with Restock Costs) for current store
     if (storeId) {
@@ -786,6 +806,30 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
           matched_by: `central_inventory_cross_store:${invCross.seller_sku}`,
           profit_ready: true
         };
+      }
+    }
+
+    // 1c. Check InventoryMergeGroup (if SKU is merged with other SKUs that have restock/cost price)
+    if (Array.isArray(mergeGroupList)) {
+      for (const group of mergeGroupList) {
+        if (!Array.isArray(group.inventory_ids) || group.inventory_ids.length === 0) continue;
+        const groupInvItems = inventoryList.filter((inv) =>
+          group.inventory_ids.some((id) => String(id?._id || id) === String(inv._id))
+        );
+        const hasMatchingSku = groupInvItems.some((inv) => matchesSkuCandidate(inv.seller_sku));
+        if (hasMatchingSku) {
+          const donor = groupInvItems.find((inv) => (inv.cost_price >= 10 || inv.purchase_price >= 10));
+          if (donor) {
+            const cost = donor.cost_price >= 10 ? donor.cost_price : donor.purchase_price;
+            return {
+              cost_price: Number(cost),
+              matched_product_id: donor._id,
+              matched_product_name: group.title || donor.product_name || donor.display_title || productName,
+              matched_by: `inventory_merge_group:${donor.seller_sku}`,
+              profit_ready: true
+            };
+          }
+        }
       }
     }
 
@@ -855,6 +899,37 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
       };
     }
   }
+
+  // Fallback to check InventoryMergeGroup if candidate belongs to a merged group
+  try {
+    const InventoryMergeGroup = require("../models/InventoryMergeGroup");
+    for (const candidate of skuCandidates) {
+      const invMatches = await CentralInventory.find({
+        seller_sku: { $regex: new RegExp(`^${escapeRegex(candidate)}$`, "i") }
+      }).select("_id").lean();
+      if (invMatches.length > 0) {
+        const group = await InventoryMergeGroup.findOne({
+          inventory_ids: { $in: invMatches.map((m) => m._id) }
+        }).lean();
+        if (group && Array.isArray(group.inventory_ids) && group.inventory_ids.length > 0) {
+          const donor = await CentralInventory.findOne({
+            _id: { $in: group.inventory_ids },
+            $or: [{ cost_price: { $gte: 10 } }, { purchase_price: { $gte: 10 } }]
+          }).sort({ cost_price: -1, purchase_price: -1 }).lean();
+          if (donor) {
+            const cost = donor.cost_price >= 10 ? donor.cost_price : donor.purchase_price;
+            return {
+              cost_price: Number(cost),
+              matched_product_id: donor._id,
+              matched_product_name: group.title || donor.product_name || donor.display_title || productName,
+              matched_by: `inventory_merge_group:${donor.seller_sku}`,
+              profit_ready: true
+            };
+          }
+        }
+      }
+    }
+  } catch (_) {}
 
   for (const candidate of skuCandidates) {
     let product = await Product.findOne({ sku: { $regex: new RegExp(`^${escapeRegex(candidate)}$`, "i") } }).lean();
@@ -1675,9 +1750,16 @@ async function autoHealFinanceEntries(force = false) {
 
     for (const correction of CONFIRMED_PRODUCT_CORRECTIONS) {
       const skuRegexList = correction.skus.map((s) => new RegExp(`^${escapeRegex(s)}$`, "i"));
-      const orConditions = skuRegexList.map((rgx) => ({ seller_sku: rgx }));
+      const orConditions = [];
+      for (const rgx of skuRegexList) {
+        orConditions.push({ seller_sku: rgx });
+        orConditions.push({ lazada_sku: rgx });
+      }
       if (correction.orders && correction.orders.length > 0) {
-        orConditions.push({ order_number: { $in: correction.orders } });
+        for (const ord of correction.orders) {
+          orConditions.push({ order_number: ord });
+          orConditions.push({ order_number: new RegExp(`^${escapeRegex(ord)}`, "i") });
+        }
       }
 
       // 1. Update CentralInventory strictly by SKU
@@ -1727,6 +1809,54 @@ async function autoHealFinanceEntries(force = false) {
         await entry.save();
       }
     }
+
+    // 4b. Harmonize prices for all InventoryMergeGroups across stores & SKUs
+    try {
+      const InventoryMergeGroup = require("../models/InventoryMergeGroup");
+      const mergeGroups = await InventoryMergeGroup.find({}).lean();
+      for (const group of mergeGroups) {
+        if (!group.inventory_ids || group.inventory_ids.length === 0) continue;
+        const groupItems = await CentralInventory.find({ _id: { $in: group.inventory_ids } });
+        const donor = groupItems.find((item) => (item.cost_price >= 10 || item.purchase_price >= 10));
+        if (donor) {
+          const donorCost = donor.cost_price >= 10 ? donor.cost_price : donor.purchase_price;
+          const donorSelling = donor.selling_price || 0;
+          const donorMargin = donor.profit_margin || (donorSelling > 0 ? Number((((donorSelling - donorCost) / donorSelling) * 100).toFixed(2)) : 0);
+
+          await CentralInventory.updateMany(
+            { _id: { $in: group.inventory_ids } },
+            { $set: { purchase_price: donorCost, cost_price: donorCost, selling_price: donorSelling, profit_margin: donorMargin } }
+          );
+
+          for (const item of groupItems) {
+            if (item.seller_sku && donorCost > 0) {
+              const skuRegex = new RegExp(`^${escapeRegex(item.seller_sku.trim())}$`, "i");
+              const entries = await FinanceEntry.find({
+                seller_sku: skuRegex,
+                entry_type: "order"
+              });
+              for (const entry of entries) {
+                if (entry.is_penalty || entry.is_penalty_refund) continue;
+                if (entry.matched_by && entry.matched_by.startsWith("user_override") && entry.cost_price >= 10) continue;
+                const isReturn = /return|cancel/i.test(entry.order_status || "");
+                const qty = entry.quantity > 0 ? entry.quantity : 1;
+                const totalCost = isReturn ? 0 : Number((donorCost * qty).toFixed(2));
+                const netProfit = isReturn
+                  ? Number((entry.net_settlement || 0).toFixed(2))
+                  : Number(((entry.net_settlement || 0) - totalCost).toFixed(2));
+
+                entry.cost_price = donorCost;
+                entry.total_cost = totalCost;
+                entry.net_profit = netProfit;
+                entry.profit_ready = true;
+                entry.matched_by = `inventory_merge_group:${group.title || item.seller_sku}`;
+                await entry.save();
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
 
     // 5. Automatically match uncosted orders with strict SKU rules
     await autoMatchUncostedFinanceEntries(5000, true);
@@ -1827,7 +1957,7 @@ async function autoMatchUncostedFinanceEntries(limit = 1000, forceAll = false) {
       for (const corr of CONFIRMED_PRODUCT_CORRECTIONS) {
         const corrSkusNorm = corr.skus.map(normAlnum);
         const matchesSku = candidates.some((c) => corrSkusNorm.includes(normAlnum(c)));
-        const matchesOrder = corr.orders && corr.orders.includes(String(entry.order_number).trim());
+        const matchesOrder = corr.orders && entry.order_number && corr.orders.some((o) => String(entry.order_number).trim().startsWith(o) || o.startsWith(String(entry.order_number).trim()));
         if (matchesSku || matchesOrder) {
           matchedCost = corr.cost;
           matchedName = corr.name;
@@ -1868,6 +1998,34 @@ async function autoMatchUncostedFinanceEntries(limit = 1000, forceAll = false) {
             matchedName = match.product_name || match.display_title || currentName;
           }
         }
+      }
+
+      // 2b. Check InventoryMergeGroup fallback
+      if (matchedCost <= 0) {
+        try {
+          const InventoryMergeGroup = require("../models/InventoryMergeGroup");
+          for (const cand of candidates) {
+            const invMatches = await CentralInventory.find({
+              seller_sku: { $regex: new RegExp(`^${escapeRegex(cand)}$`, "i") }
+            }).select("_id").lean();
+            if (invMatches.length > 0) {
+              const group = await InventoryMergeGroup.findOne({
+                inventory_ids: { $in: invMatches.map((m) => m._id) }
+              }).lean();
+              if (group && Array.isArray(group.inventory_ids)) {
+                const donor = await CentralInventory.findOne({
+                  _id: { $in: group.inventory_ids },
+                  $or: [{ cost_price: { $gte: 10 } }, { purchase_price: { $gte: 10 } }]
+                }).sort({ cost_price: -1, purchase_price: -1 }).lean();
+                if (donor) {
+                  matchedCost = donor.cost_price >= 10 ? donor.cost_price : donor.purchase_price;
+                  matchedName = group.title || donor.product_name || currentName;
+                  break;
+                }
+              }
+            }
+          }
+        } catch (_) {}
       }
 
       // 3. Product Catalog fallback strictly by SKU
@@ -1950,7 +2108,7 @@ async function autoMatchUncostedFinanceEntries(limit = 1000, forceAll = false) {
 }
 
 router.get("/", async (req, res) => {
-    if (!_autoHealRun) { await autoHealFinanceEntries(); }
+    if (!_autoHealRun || req.query.heal === "true" || req.query.refresh === "true") { await autoHealFinanceEntries(true); }
     await autoMatchUncostedFinanceEntries();
   try {
     const { statement_period, store_id, search, entry_type, profit_ready, limit = 500 } = req.query;
@@ -2039,15 +2197,17 @@ router.post("/import-csv", async (req, res) => {
       defaultStore = await Store.findById(store_id).lean();
     }
 
+    const InventoryMergeGroup = require("../models/InventoryMergeGroup");
     // Pre-load all inventories and products into memory for lightning-fast matching
-    const [inventoryList, productList, skuMapList] = await Promise.all([
+    const [inventoryList, productList, skuMapList, mergeGroupList] = await Promise.all([
       CentralInventory.find({ is_archived: { $ne: true }, is_deleted: { $ne: true } }).lean(),
       Product.find().lean(),
-      ProductSkuMap.find().lean()
+      ProductSkuMap.find().lean(),
+      InventoryMergeGroup.find().lean()
     ]);
 
     const productMap = new Map(productList.map((p) => [String(p._id), p]));
-    const preloadedCache = { inventoryList, productList, skuMapList, productMap };
+    const preloadedCache = { inventoryList, productList, skuMapList, productMap, mergeGroupList };
 
     const groupedRows = groupRowsByOrder(rows).map(tagRowFingerprints);
     const preparedEntries = [];
@@ -2585,15 +2745,17 @@ router.post("/sync", async (req, res) => {
     let totalImportedOrders = 0;
     let totalImportedAdjustments = 0;
 
+    const InventoryMergeGroup = require("../models/InventoryMergeGroup");
     // Pre-load all inventories and products into memory for lightning-fast matching
-    const [inventoryList, productList, skuMapList] = await Promise.all([
+    const [inventoryList, productList, skuMapList, mergeGroupList] = await Promise.all([
       CentralInventory.find({ is_archived: { $ne: true }, is_deleted: { $ne: true } }).lean(),
       Product.find().lean(),
-      ProductSkuMap.find().lean()
+      ProductSkuMap.find().lean(),
+      InventoryMergeGroup.find().lean()
     ]);
 
     const productMap = new Map(productList.map((p) => [String(p._id), p]));
-    const preloadedCache = { inventoryList, productList, skuMapList, productMap };
+    const preloadedCache = { inventoryList, productList, skuMapList, productMap, mergeGroupList };
 
     for (const store of stores) {
       let storeToken = null;

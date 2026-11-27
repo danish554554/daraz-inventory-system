@@ -250,6 +250,12 @@ function makeMergedInventoryRow(group, items) {
   const stores = new Map();
   const skuTexts = [];
 
+  const donor = items.find((item) => toNumber(item.cost_price, 0) > 0 || toNumber(item.purchase_price, 0) > 0) || first;
+  const costPrice = toNumber(donor.cost_price ?? donor.purchase_price, 0);
+  const purchasePrice = toNumber(donor.purchase_price ?? donor.cost_price, 0);
+  const sellingPrice = toNumber(donor.selling_price, 0);
+  const profitMargin = toNumber(donor.profit_margin, 0);
+
   for (const item of items) {
     const storeId = String(item.store_id?._id || item.store_id || '');
     const code = item.store_id?.code || item.store_code || '-';
@@ -271,6 +277,10 @@ function makeMergedInventoryRow(group, items) {
       stock,
       reserved_stock: reserved,
       low_stock_limit: lowStockLimit,
+      purchase_price: purchasePrice,
+      cost_price: costPrice,
+      selling_price: sellingPrice,
+      profit_margin: profitMargin,
       updatedAt: group.updatedAt || first.updatedAt || first.createdAt
     },
     {
@@ -589,6 +599,23 @@ router.post('/merge', async (req, res, next) => {
       inventory_ids: items.map((item) => item._id),
       created_by: String(req.body.created_by || 'admin').trim()
     });
+
+    const donor = items.find((item) => (toNumber(item.cost_price, 0) > 0 || toNumber(item.purchase_price, 0) > 0)) || items[0];
+    const cost = Math.max(0, toNumber(req.body.purchase_price ?? req.body.cost_price, donor?.cost_price || donor?.purchase_price || 0));
+    const selling = Math.max(0, toNumber(req.body.selling_price, donor?.selling_price || 0));
+    const margin = selling > 0 ? Number((((selling - cost) / selling) * 100).toFixed(2)) : 0;
+
+    if (cost > 0 || selling > 0) {
+      await CentralInventory.updateMany(
+        { _id: { $in: items.map((item) => item._id) } },
+        { $set: { purchase_price: cost, cost_price: cost, selling_price: selling, profit_margin: margin } }
+      );
+      for (const item of items) {
+        if (item.seller_sku && cost > 0) {
+          await syncFinanceCostForSku(item.seller_sku, cost, item.product_name || item.display_title || title);
+        }
+      }
+    }
 
     const populated = await InventoryMergeGroup.findById(group._id)
       .populate({ path: 'inventory_ids', populate: { path: 'store_id', select: 'name code' } })
@@ -1015,12 +1042,41 @@ router.post('/alert-settings/global', async (req, res, next) => {
 router.put('/:id/prices', async (req, res, next) => {
   try {
     const { purchase_price, selling_price, cost_price } = req.body;
-    const item = await CentralInventory.findById(req.params.id);
-    if (!item) return res.status(404).json({ message: 'Inventory item not found' });
+    let item = await CentralInventory.findById(req.params.id);
+    let group = null;
+    if (!item) {
+      group = await InventoryMergeGroup.findById(req.params.id).populate('inventory_ids');
+    } else {
+      group = await InventoryMergeGroup.findOne({ inventory_ids: item._id }).populate('inventory_ids');
+    }
 
-    const cost = Math.max(0, toNumber(purchase_price ?? cost_price, item.cost_price || item.purchase_price || 0));
-    const selling = Math.max(0, toNumber(selling_price, item.selling_price || 0));
+    if (!item && !group) return res.status(404).json({ message: 'Inventory item or merge group not found' });
+
+    const currentCost = item ? (item.cost_price || item.purchase_price || 0) : (group?.inventory_ids?.[0]?.cost_price || 0);
+    const currentSelling = item ? (item.selling_price || 0) : (group?.inventory_ids?.[0]?.selling_price || 0);
+
+    const cost = Math.max(0, toNumber(purchase_price ?? cost_price, currentCost));
+    const selling = Math.max(0, toNumber(selling_price, currentSelling));
     const margin = selling > 0 ? Number((((selling - cost) / selling) * 100).toFixed(2)) : 0;
+
+    if (group && Array.isArray(group.inventory_ids) && group.inventory_ids.length > 0) {
+      const memberIds = group.inventory_ids.map((i) => i._id || i);
+      await CentralInventory.updateMany(
+        { _id: { $in: memberIds } },
+        { $set: { purchase_price: cost, cost_price: cost, selling_price: selling, profit_margin: margin } }
+      );
+      const populatedItems = await CentralInventory.find({ _id: { $in: memberIds } }).populate('store_id', 'name code');
+      for (const mItem of populatedItems) {
+        if (mItem.seller_sku && cost > 0) {
+          await syncFinanceCostForSku(mItem.seller_sku, cost, mItem.product_name || mItem.display_title || group.title);
+        }
+      }
+      return res.json({
+        success: true,
+        message: 'Product price and profit margin updated for merged group successfully',
+        item: makeMergedInventoryRow(group, populatedItems)
+      });
+    }
 
     item.purchase_price = cost;
     item.cost_price = cost;
