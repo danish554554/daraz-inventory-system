@@ -63,16 +63,9 @@ async function syncFinanceCostForSku(sku, unitCost, productName = '') {
       candidateStrings.add(trimmed);
       candidateStrings.add(trimmed.replace(/\s+/g, '-'));
       candidateStrings.add(trimmed.replace(/[-_]+/g, ' '));
-      const strippedSuffix = trimmed.replace(/[-_\s]\d+$/, '');
-      if (strippedSuffix) candidateStrings.add(strippedSuffix);
-
-      if (trimmed.includes('-')) {
-        const parts = trimmed.split('-');
-        if (parts[0].trim()) candidateStrings.add(parts[0].trim());
-        if (parts.length > 2) candidateStrings.add(parts.slice(0, 2).join('-').trim());
-      }
-      if (trimmed.includes('_')) {
-        candidateStrings.add(trimmed.split('_')[0].trim());
+      const strippedSuffix = trimmed.replace(/[-_\s]\d+$/, '').trim();
+      if (strippedSuffix && strippedSuffix !== trimmed) {
+        candidateStrings.add(strippedSuffix);
       }
     }
 
@@ -82,30 +75,8 @@ async function syncFinanceCostForSku(sku, unitCost, productName = '') {
       orQueries.push({ lazada_sku: rgx });
     });
 
-    // Prefix matching for long numeric/alnum base IDs (e.g. 923171376 matching 923171376-1782364893283-0)
-    const baseId = trimmed.split(/[-_\s]/)[0]?.trim();
-    if (baseId && baseId.length >= 6) {
-      orQueries.push({ seller_sku: new RegExp(`^${escapeRegex(baseId)}([-_\\s]|$)`, 'i') });
-      orQueries.push({ lazada_sku: new RegExp(`^${escapeRegex(baseId)}([-_\\s]|$)`, 'i') });
-    }
-
-    if (cleanName && cleanName.length >= 4) {
-      orQueries.push({ product_name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') });
-      orQueries.push({ product_name: new RegExp(escapeRegex(cleanName), 'i') });
-      orQueries.push({ display_title: new RegExp(escapeRegex(cleanName), 'i') });
-      const baseTitle = cleanName.split(/[-–—|,(]/)[0]?.trim();
-      if (baseTitle && baseTitle.length >= 6 && baseTitle !== cleanName) {
-        orQueries.push({ product_name: new RegExp(escapeRegex(baseTitle), 'i') });
-        orQueries.push({ display_title: new RegExp(escapeRegex(baseTitle), 'i') });
-      }
-    }
-
-    // 1. Update Product catalog purchase price
+    // 1. Update Product catalog purchase price strictly by SKU
     const prodOr = regexList.map((rgx) => ({ sku: rgx }));
-    if (cleanName && cleanName.length >= 4) {
-      prodOr.push({ name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') });
-      prodOr.push({ name: new RegExp(escapeRegex(cleanName), 'i') });
-    }
     if (prodOr.length > 0) {
       await Product.updateMany({ $or: prodOr }, { $set: { purchase_price: unitCost } });
     }

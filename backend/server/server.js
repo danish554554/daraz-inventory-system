@@ -147,31 +147,35 @@ app.get('/health/qa-audit', async (req, res) => {
 
     const FinanceEntry = require('./models/FinanceEntry');
     const CentralInventory = require('./models/CentralInventory');
-    const Product = require('./models/Product');
 
-    const trimmerOrders = await FinanceEntry.find({
-      order_number: { $in: ['251776120072486', '250836068328754', '252103981308557'] }
-    }).select('order_number seller_sku product_name cost_price total_cost net_settlement net_profit profit_ready order_status').lean();
+    const entries1380 = await FinanceEntry.find({
+      cost_price: 1380
+    }).select('order_number seller_sku product_name cost_price matched_by store_name').lean();
 
-    const returnedOrders = await FinanceEntry.find({
-      order_status: { $regex: /return/i }
-    }).select('order_number seller_sku product_name cost_price total_cost net_settlement net_profit profit_ready order_status').limit(10).lean();
+    const inv1380 = await CentralInventory.find({
+      $or: [{ cost_price: 1380 }, { purchase_price: 1380 }]
+    }).select('seller_sku product_name cost_price purchase_price').lean();
 
-    const trimmerInv = await CentralInventory.find({
-      seller_sku: { $regex: /1953371685/i }
-    }).select('seller_sku product_name cost_price purchase_price store_id').lean();
-
-    const removerInv = await CentralInventory.find({
-      seller_sku: { $regex: /923171376/i }
-    }).select('seller_sku product_name cost_price purchase_price store_id').lean();
+    const verifiedOrders = await FinanceEntry.find({
+      seller_sku: { $in: [
+        '923171376-1782364893283-0',
+        '658095011-1792921423093-0',
+        '1953371685-1777089894778-0',
+        '831743681-1752226539158-2',
+        '1979881923-1791539853166-0',
+        '889369117-1752987156598-0',
+        '1974631033-1790092422530-0'
+      ] }
+    }).select('order_number seller_sku product_name cost_price total_cost net_settlement net_profit profit_ready').limit(15).lean();
 
     return res.status(200).json({
       success: true,
       timestamp: new Date().toISOString(),
-      trimmerOrders,
-      returnedOrders,
-      trimmerInv,
-      removerInv
+      entries1380Count: entries1380.length,
+      entries1380,
+      inv1380Count: inv1380.length,
+      inv1380,
+      verifiedOrders
     });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message });

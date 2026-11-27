@@ -343,36 +343,15 @@ function extractSkuCandidates(sellerSku = "", lazadaSku = "") {
   add(lazadaSku);
 
   const cleanSeller = (sellerSku || "").toString().trim();
-  const strippedSuffix = cleanSeller.replace(/[-_\s]\d+$/, "");
+  const strippedSuffix = cleanSeller.replace(/[-_\s]\d+$/, "").trim();
   if (strippedSuffix && strippedSuffix !== cleanSeller) {
     add(strippedSuffix);
   }
 
   const cleanLazada = (lazadaSku || "").toString().trim();
-  const strippedLazadaSuffix = cleanLazada.replace(/[-_\s]\d+$/, "");
+  const strippedLazadaSuffix = cleanLazada.replace(/[-_\s]\d+$/, "").trim();
   if (strippedLazadaSuffix && strippedLazadaSuffix !== cleanLazada) {
     add(strippedLazadaSuffix);
-  }
-
-  if (cleanSeller.includes("-")) {
-    add(cleanSeller.split("-")[0].trim());
-    add(cleanSeller.split("-").slice(0, 2).join("-").trim());
-  }
-  if (cleanSeller.includes("_")) {
-    add(cleanSeller.split("_")[0].trim());
-    add(cleanSeller.split("_").slice(0, 2).join("_").trim());
-  }
-  if (cleanSeller.includes(" ")) {
-    add(cleanSeller.split(" ")[0].trim());
-    add(cleanSeller.split(" ").slice(0, 2).join(" ").trim());
-  }
-  if (cleanLazada.includes("_")) {
-    add(cleanLazada.split("_")[0].trim());
-    add(cleanLazada.split("_").slice(0, 2).join("_").trim());
-  }
-  if (cleanLazada.includes("-")) {
-    add(cleanLazada.split("-")[0].trim());
-    add(cleanLazada.split("-").slice(0, 2).join("-").trim());
   }
 
   return Array.from(candidates);
@@ -671,13 +650,13 @@ function fuzzyMatchTitle(nameA, nameB) {
 // Authoritative confirmed product purchasing prices (verified by store owner)
 const CONFIRMED_PRODUCT_CORRECTIONS = [
   {
-    skus: ["923171376-1782364893283-0", "923171376-1782364893283", "923171376"],
+    skus: ["923171376-1782364893283-0", "923171376-1782364893283"],
     orders: [],
     cost: 580,
     name: "Rechargeable Body Hair Remover"
   },
   {
-    skus: ["658095011-1792921423093-0", "658095011-1792921423093", "658095011"],
+    skus: ["658095011-1792921423093-0", "658095011-1792921423093"],
     orders: ["250752229780604", "25075229780604"],
     cost: 1200,
     name: "3 in 1 Hair Dryer, Hair Straightener"
@@ -686,23 +665,21 @@ const CONFIRMED_PRODUCT_CORRECTIONS = [
     skus: [
       "1953371685-1777089894778-0",
       "1953371685-1777089894778",
-      "1953371685",
       "831743681-1752226539158-2",
-      "831743681-1752226539158",
-      "831743681"
+      "831743681-1752226539158"
     ],
     orders: ["251776120072486", "250836068328754", "252103981308557"],
     cost: 720,
     name: "Electric Nose Hair Trimmer for Men"
   },
   {
-    skus: ["1979881923-1791539853166-0", "1979881923-1791539853166", "1979881923"],
+    skus: ["1979881923-1791539853166-0", "1979881923-1791539853166"],
     orders: ["251918761936607"],
     cost: 360,
     name: "Hair Oil Applicator Comb"
   },
   {
-    skus: ["1975131318-1790501285523-0", "1975131318-1790501285523", "1975131318"],
+    skus: ["1975131318-1790501285523-0", "1975131318-1790501285523"],
     orders: ["251916998744945"],
     cost: 1380,
     name: "Electric Lunch Box Food Warmer 40W"
@@ -742,17 +719,15 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
 
   const skuCandidates = extractSkuCandidates(sellerSku, lazadaSku);
 
-  // 0. Check confirmed corrections list first (authoritative user-confirmed product costs)
-  const normTitle = normAlnum(productName);
+  // 0. Check confirmed corrections list first (authoritative user-confirmed product costs strictly by SKU or Order)
   for (const corr of CONFIRMED_PRODUCT_CORRECTIONS) {
     const corrSkusNorm = corr.skus.map(normAlnum);
-    const corrNameNorm = normAlnum(corr.name);
     const matchesSku = skuCandidates.some((c) => {
       const cNorm = normAlnum(c);
       return corrSkusNorm.includes(cNorm);
     });
-    const matchesName = normTitle.length >= 6 && corrNameNorm.length >= 6 && (normTitle.includes(corrNameNorm) || corrNameNorm.includes(normTitle));
-    if (matchesSku || matchesName) {
+    const matchesOrder = corr.orders && orderNum && corr.orders.includes(String(orderNum).trim());
+    if (matchesSku || matchesOrder) {
       return {
         cost_price: Number(corr.cost),
         matched_product_id: null,
@@ -814,41 +789,7 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
       }
     }
 
-    // 1c. Check CentralInventory by Product Name (exact normalized title only - never loose fuzzy)
-    if (productName) {
-      const pNorm = normAlnum(productName);
-      if (pNorm.length >= 5) {
-        let invByName = null;
-        if (storeId) {
-          const storeStr = String(storeId);
-          invByName = inventoryList.find((inv) => {
-            if (String(inv.store_id) !== storeStr) return false;
-            const targetNorm = normAlnum(inv.product_name || inv.display_title || inv.original_product_name || "");
-            return targetNorm === pNorm && (inv.cost_price >= 10 || inv.purchase_price >= 10);
-          });
-        }
-        if (!invByName) {
-          invByName = inventoryList.find((inv) => {
-            const targetNorm = normAlnum(inv.product_name || inv.display_title || inv.original_product_name || "");
-            return targetNorm === pNorm && (inv.cost_price >= 10 || inv.purchase_price >= 10);
-          });
-        }
-        if (invByName) {
-          const cost = invByName.cost_price >= 10 ? invByName.cost_price : invByName.purchase_price;
-          if (cost >= 10) {
-            return {
-              cost_price: Number(cost),
-              matched_product_id: invByName._id,
-              matched_product_name: invByName.product_name || invByName.display_title || productName,
-              matched_by: `central_inventory_name:${invByName.seller_sku}`,
-              profit_ready: true
-            };
-          }
-        }
-      }
-    }
-
-    // 2. Check Product Catalog
+    // 2. Check Product Catalog strictly by SKU
     for (const candidate of skuCandidates) {
       const candidateNorm = candidate.toLowerCase();
       const candAlnum = normAlnum(candidate);
@@ -881,33 +822,6 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
       }
     }
 
-    // 3. Match Product Catalog by exact product name
-    if (productName) {
-      const nameNorm = productName.toLowerCase();
-      const prodExact = productList.find((p) => (p.name || "").toLowerCase() === nameNorm && p.purchase_price > 0);
-      if (prodExact) {
-        return {
-          cost_price: Number(prodExact.purchase_price),
-          matched_product_id: prodExact._id,
-          matched_product_name: prodExact.name,
-          matched_by: "name_exact",
-          profit_ready: true
-        };
-      }
-
-      // 4. Partial product name match in Product Catalog
-      const prodPartial = productList.find((p) => (p.name || "").toLowerCase().includes(nameNorm) && p.purchase_price > 0);
-      if (prodPartial) {
-        return {
-          cost_price: Number(prodPartial.purchase_price),
-          matched_product_id: prodPartial._id,
-          matched_product_name: prodPartial.name,
-          matched_by: "name_partial",
-          profit_ready: true
-        };
-      }
-    }
-
     return {
       cost_price: 0,
       matched_product_id: null,
@@ -917,7 +831,7 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
     };
   }
 
-  // Fallback to database queries if no preloaded cache
+  // Fallback to database queries strictly by SKU if no preloaded cache
   for (const candidate of skuCandidates) {
     const invQuery = {
       seller_sku: { $regex: new RegExp(`^${escapeRegex(candidate)}$`, "i") },
@@ -937,61 +851,6 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
         matched_product_id: invItem._id,
         matched_product_name: invItem.product_name || invItem.display_title || productName,
         matched_by: `central_inventory:${candidate}`,
-        profit_ready: true
-      };
-    }
-  }
-
-  // Check CentralInventory by base ID prefix
-  const baseId = (sellerSku || "").split(/[-_\s]/)[0]?.trim();
-  if (baseId && baseId.length >= 6) {
-    const invBase = await CentralInventory.findOne({
-      seller_sku: { $regex: new RegExp(`^${escapeRegex(baseId)}([-_\\s]|$)`, "i") },
-      $or: [{ cost_price: { $gt: 0 } }, { purchase_price: { $gt: 0 } }],
-      is_archived: { $ne: true },
-      is_deleted: { $ne: true }
-    }).sort({ cost_price: -1, purchase_price: -1 }).lean();
-    if (invBase) {
-      const cost = invBase.cost_price > 0 ? invBase.cost_price : invBase.purchase_price;
-      return {
-        cost_price: Number(cost),
-        matched_product_id: invBase._id,
-        matched_product_name: invBase.product_name || invBase.display_title || productName,
-        matched_by: `central_inventory_base:${baseId}`,
-        profit_ready: true
-      };
-    }
-  }
-
-  // Check CentralInventory by Product Name
-  if (productName) {
-    const baseTitle = productName.split(/[-–—|,(]/)[0]?.trim();
-    const nameRegexes = [new RegExp(escapeRegex(productName), "i")];
-    if (baseTitle && baseTitle.length >= 6 && baseTitle !== productName) {
-      nameRegexes.push(new RegExp(escapeRegex(baseTitle), "i"));
-    }
-    const nameOrConditions = [];
-    nameRegexes.forEach((rgx) => {
-      nameOrConditions.push({ product_name: rgx });
-      nameOrConditions.push({ display_title: rgx });
-      nameOrConditions.push({ original_product_name: rgx });
-    });
-
-    const invNameMatch = await CentralInventory.findOne({
-      $and: [
-        { $or: nameOrConditions },
-        { $or: [{ cost_price: { $gt: 0 } }, { purchase_price: { $gt: 0 } }] }
-      ],
-      is_archived: { $ne: true },
-      is_deleted: { $ne: true }
-    }).sort({ cost_price: -1, purchase_price: -1 }).lean();
-    if (invNameMatch) {
-      const cost = invNameMatch.cost_price > 0 ? invNameMatch.cost_price : invNameMatch.purchase_price;
-      return {
-        cost_price: Number(cost),
-        matched_product_id: invNameMatch._id,
-        matched_product_name: invNameMatch.product_name || invNameMatch.display_title || productName,
-        matched_by: `central_inventory_name:${invNameMatch.seller_sku}`,
         profit_ready: true
       };
     }
@@ -1021,36 +880,6 @@ async function findCostDetails(group, storeId = null, preloadedCache = null, res
           profit_ready: true
         };
       }
-    }
-  }
-
-  if (productName) {
-    const product = await Product.findOne({
-      name: { $regex: `^${escapeRegex(productName)}$`, $options: "i" },
-      purchase_price: { $gt: 0 }
-    }).lean();
-    if (product) {
-      return {
-        cost_price: Number(product.purchase_price),
-        matched_product_id: product._id,
-        matched_product_name: product.name,
-        matched_by: "name_exact",
-        profit_ready: true
-      };
-    }
-
-    const partialMatch = await Product.findOne({
-      name: { $regex: escapeRegex(productName), $options: "i" },
-      purchase_price: { $gt: 0 }
-    }).lean();
-    if (partialMatch) {
-      return {
-        cost_price: Number(partialMatch.purchase_price),
-        matched_product_id: partialMatch._id,
-        matched_product_name: partialMatch.name,
-        matched_by: "name_partial",
-        profit_ready: true
-      };
     }
   }
 
@@ -1819,20 +1648,30 @@ async function autoHealFinanceEntries(force = false) {
     // Explicit healing for user-confirmed product costs:
     // 1. SKU 923171376-1782364893283-0 (Rechargeable Body Hair Remover) = PKR 580.00
     // 2. Order #250752229780604 / SKU 658095011-1792921423093-0 (3 in 1 Hair Dryer) = PKR 1200.00
-    const confirmedCorrections = [
-      {
-        skus: ["923171376-1782364893283-0", "923171376-1782364893283"],
-        orders: [],
-        cost: 580,
-        name: "Rechargeable Body Hair Remover"
-      },
-      {
-        skus: ["658095011-1792921423093-0", "658095011-1792921423093"],
-        orders: ["250752229780604", "25075229780604"],
-        cost: 1200,
-        name: "3 in 1 Hair Dryer, Hair Straightener"
+    // 0. Purge contaminated 1380 costs from non-lunchbox items
+    const lunchBoxSkuPattern = /^1975131318/i;
+    try {
+      await CentralInventory.updateMany(
+        {
+          $or: [{ cost_price: 1380 }, { purchase_price: 1380 }],
+          seller_sku: { $not: lunchBoxSkuPattern }
+        },
+        { $set: { cost_price: 0, purchase_price: 0 } }
+      );
+
+      const contaminatedEntries = await FinanceEntry.find({
+        cost_price: 1380,
+        seller_sku: { $not: lunchBoxSkuPattern }
+      });
+      for (const fe of contaminatedEntries) {
+        fe.cost_price = 0;
+        fe.total_cost = 0;
+        fe.net_profit = fe.net_settlement || 0;
+        fe.profit_ready = false;
+        fe.matched_by = "reset_price_conflict";
+        await fe.save();
       }
-    ];
+    } catch (_) {}
 
     for (const correction of CONFIRMED_PRODUCT_CORRECTIONS) {
       const skuRegexList = correction.skus.map((s) => new RegExp(`^${escapeRegex(s)}$`, "i"));
@@ -1840,49 +1679,32 @@ async function autoHealFinanceEntries(force = false) {
       if (correction.orders && correction.orders.length > 0) {
         orConditions.push({ order_number: { $in: correction.orders } });
       }
-      if (correction.name) {
-        orConditions.push({ product_name: new RegExp(`^${escapeRegex(correction.name)}`, "i") });
-      }
 
-      // 1. Update CentralInventory
+      // 1. Update CentralInventory strictly by SKU
       await CentralInventory.updateMany(
-        {
-          $or: [
-            ...skuRegexList.map((rgx) => ({ seller_sku: rgx })),
-            { product_name: new RegExp(`^${escapeRegex(correction.name)}`, "i") },
-            { display_title: new RegExp(`^${escapeRegex(correction.name)}`, "i") }
-          ]
-        },
+        { $or: skuRegexList.map((rgx) => ({ seller_sku: rgx })) },
         { $set: { purchase_price: correction.cost, cost_price: correction.cost } }
       );
 
-      // 2. Update Product catalog
+      // 2. Update Product catalog strictly by SKU
       await Product.updateMany(
-        {
-          $or: [
-            ...skuRegexList.map((rgx) => ({ sku: rgx })),
-            { name: new RegExp(`^${escapeRegex(correction.name)}`, "i") }
-          ]
-        },
+        { $or: skuRegexList.map((rgx) => ({ sku: rgx })) },
         { $set: { purchase_price: correction.cost } }
       );
 
-      // 3. Purge corrupted unit_cost (< 50) from StockReceipt
+      // 3. Purge corrupted unit_cost (< 50) from StockReceipt strictly by SKU
       try {
         const StockReceipt = require("../models/StockReceipt");
         await StockReceipt.updateMany(
           {
-            $or: [
-              ...skuRegexList.map((rgx) => ({ seller_sku: rgx })),
-              { product_name: new RegExp(`^${escapeRegex(correction.name)}`, "i") }
-            ],
+            $or: skuRegexList.map((rgx) => ({ seller_sku: rgx })),
             unit_cost: { $lt: 50 }
           },
           { $set: { unit_cost: correction.cost } }
         );
       } catch (_) {}
 
-      // 4. Update FinanceEntry
+      // 4. Update FinanceEntry strictly by SKU or order
       const entries = await FinanceEntry.find({
         $or: orConditions,
         entry_type: "order"
@@ -1905,6 +1727,9 @@ async function autoHealFinanceEntries(force = false) {
         await entry.save();
       }
     }
+
+    // 5. Automatically match uncosted orders with strict SKU rules
+    await autoMatchUncostedFinanceEntries(5000, true);
   } catch (err) {
     // Non-blocking auto-heal notice
   }
@@ -1998,14 +1823,12 @@ async function autoMatchUncostedFinanceEntries(limit = 1000, forceAll = false) {
       let matchedCost = 0;
       let matchedName = "";
 
-      // 0. Check confirmed corrections list first
-      const currentNorm = normAlnum(currentName);
+      // 0. Check confirmed corrections list first strictly by SKU or Order
       for (const corr of CONFIRMED_PRODUCT_CORRECTIONS) {
         const corrSkusNorm = corr.skus.map(normAlnum);
-        const corrNameNorm = normAlnum(corr.name);
         const matchesSku = candidates.some((c) => corrSkusNorm.includes(normAlnum(c)));
-        const matchesName = currentNorm.length >= 6 && corrNameNorm.length >= 6 && (currentNorm.includes(corrNameNorm) || corrNameNorm.includes(currentNorm));
-        if (matchesSku || matchesName) {
+        const matchesOrder = corr.orders && corr.orders.includes(String(entry.order_number).trim());
+        if (matchesSku || matchesOrder) {
           matchedCost = corr.cost;
           matchedName = corr.name;
           break;
@@ -2047,43 +1870,12 @@ async function autoMatchUncostedFinanceEntries(limit = 1000, forceAll = false) {
         }
       }
 
-      // 3. Match CentralInventory by exact Product Name only (never loose cross-product matches)
-      if (matchedCost <= 0 && currentName) {
-        const entryNameNorm = normAlnum(currentName);
-        if (entryNameNorm.length >= 5) {
-          let nameMatch = null;
-          if (entry.store_id) {
-            const storeStr = String(entry.store_id);
-            nameMatch = invItems.find((inv) => {
-              if (String(inv.store_id) !== storeStr) return false;
-              const targetTitle = normAlnum(inv.product_name || inv.display_title || inv.original_product_name || "");
-              return targetTitle === entryNameNorm && (inv.cost_price >= 10 || inv.purchase_price >= 10);
-            });
-          }
-          if (!nameMatch) {
-            nameMatch = invItems.find((inv) => {
-              const targetTitle = normAlnum(inv.product_name || inv.display_title || inv.original_product_name || "");
-              return targetTitle === entryNameNorm && (inv.cost_price >= 10 || inv.purchase_price >= 10);
-            });
-          }
-          if (nameMatch) {
-            const c = nameMatch.cost_price >= 10 ? nameMatch.cost_price : nameMatch.purchase_price;
-            if (c >= 10) {
-              matchedCost = c;
-              matchedName = nameMatch.product_name || nameMatch.display_title || currentName;
-            }
-          }
-        }
-      }
-
-      // 4. Product Catalog fallback (by exact SKU or exact Name)
+      // 3. Product Catalog fallback strictly by SKU
       if (matchedCost <= 0) {
         const prodMatch = productCatalog.find((p) => {
           if (p.purchase_price < 10) return false;
           const pNorm = normAlnum(p.sku);
-          if (candidates.some((c) => normAlnum(c) === pNorm || p.sku.toLowerCase() === c.toLowerCase())) return true;
-          if (currentName && normAlnum(p.name) === normAlnum(currentName)) return true;
-          return false;
+          return candidates.some((c) => normAlnum(c) === pNorm || p.sku.toLowerCase() === c.toLowerCase());
         });
         if (prodMatch) {
           matchedCost = prodMatch.purchase_price;
@@ -2091,10 +1883,10 @@ async function autoMatchUncostedFinanceEntries(limit = 1000, forceAll = false) {
         }
       }
 
-      // 5. StockReceipt fallback (unit cost recorded on stock receipts)
+      // 4. StockReceipt fallback strictly by SKU
       if (matchedCost <= 0 && stockReceipts.length > 0) {
         const receiptMatch = stockReceipts.find(
-          (r) => (matchesSku(r.seller_sku) || (currentName && fuzzyMatchTitle(r.product_name, currentName))) && r.unit_cost >= 10
+          (r) => matchesSku(r.seller_sku) && r.unit_cost >= 10
         );
         if (receiptMatch && receiptMatch.unit_cost >= 10) {
           matchedCost = receiptMatch.unit_cost;
@@ -2356,8 +2148,8 @@ router.post("/set-cost", async (req, res) => {
     const sku = String(seller_sku || "").trim();
     const cleanName = String(product_name || "").trim();
 
-    if ((!sku && !cleanName) || cost <= 0) {
-      return res.status(400).json({ message: "A valid seller_sku or product_name, and cost_price are required." });
+    if (!sku || cost <= 0) {
+      return res.status(400).json({ message: "A valid seller_sku and positive cost_price are required." });
     }
 
     const skuCandidates = extractSkuCandidates(sku);
@@ -2367,40 +2159,19 @@ router.post("/set-cost", async (req, res) => {
       orQueries.push({ lazada_sku: rgx });
     });
 
-    // Prefix matching for base ID (e.g. 923171376 matching 923171376-1782364893283-0)
-    const baseId = sku.split(/[-_\s]/)[0]?.trim();
-    if (baseId && baseId.length >= 6) {
-      orQueries.push({ seller_sku: new RegExp(`^${escapeRegex(baseId)}([-_\\s]|$)`, 'i') });
-      orQueries.push({ lazada_sku: new RegExp(`^${escapeRegex(baseId)}([-_\\s]|$)`, 'i') });
-    }
-
-    if (cleanName && cleanName.length >= 4) {
-      orQueries.push({ product_name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') });
-      orQueries.push({ product_name: new RegExp(escapeRegex(cleanName), 'i') });
-      orQueries.push({ display_title: new RegExp(escapeRegex(cleanName), 'i') });
-      const baseTitle = cleanName.split(/[-–—|,(]/)[0]?.trim();
-      if (baseTitle && baseTitle.length >= 6 && baseTitle !== cleanName) {
-        orQueries.push({ product_name: new RegExp(escapeRegex(baseTitle), 'i') });
-        orQueries.push({ display_title: new RegExp(escapeRegex(baseTitle), 'i') });
-      }
-    }
-
-    // 1. Update Central Inventory
+    // 1. Update Central Inventory strictly by SKU
     await CentralInventory.updateMany(
       { $or: orQueries },
       { $set: { cost_price: cost, purchase_price: cost } }
     );
 
-    // 2. Update Product Catalog
+    // 2. Update Product Catalog strictly by SKU
     const prodOr = regexList.map((rgx) => ({ sku: rgx }));
-    if (cleanName && cleanName.length >= 4) {
-      prodOr.push({ name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') });
-    }
     if (prodOr.length > 0) {
       await Product.updateMany({ $or: prodOr }, { $set: { purchase_price: cost } });
     }
 
-    // 3. Update CentralOrderItem
+    // 3. Update CentralOrderItem strictly by SKU
     const CentralOrderItem = require("../models/CentralOrderItem");
     const orderItems = await CentralOrderItem.find({ $or: orQueries });
     for (const orderItem of orderItems) {
@@ -2415,7 +2186,7 @@ router.post("/set-cost", async (req, res) => {
       await orderItem.save();
     }
 
-    // 4. Batch Recalculate Finance Entries matching this SKU
+    // 4. Batch Recalculate Finance Entries strictly by SKU
     const matchingEntries = await FinanceEntry.find({
       $or: orQueries,
       entry_type: "order"
@@ -2435,7 +2206,7 @@ router.post("/set-cost", async (req, res) => {
       entry.total_cost = totalCost;
       entry.net_profit = netProfit;
       entry.profit_ready = true;
-      entry.matched_by = `user_override:${sku || cleanName}`;
+      entry.matched_by = `user_override:${sku}`;
       await entry.save();
       recalculated += 1;
     }
